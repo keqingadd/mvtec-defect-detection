@@ -61,7 +61,11 @@ def eval_category(cat: str, data_root: Path, model_root: Path, cfg: DetectorConf
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cats", default="bottle,hazelnut,screw,metal_nut,carpet,transistor,cable,pill")
+    ap.add_argument(
+        "--cats",
+        default="bottle,hazelnut,screw,metal_nut,carpet,transistor,cable,pill,"
+        "tile,wood,leather,grid,zipper,toothbrush,capsule",
+    )
     ap.add_argument("--data", default=str(ROOT / "data" / "mvtec"))
     ap.add_argument("--models", default=str(ROOT / "models"))
     ap.add_argument("--out", default=str(ROOT / "reports"))
