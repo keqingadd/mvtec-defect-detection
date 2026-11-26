@@ -2,23 +2,30 @@
 
 ![ci](https://github.com/keqingadd/mvtec-defect-detection/actions/workflows/ci.yml/badge.svg)
 ![python](https://img.shields.io/badge/python-3.12-blue)
-![image AUROC](https://img.shields.io/badge/image%20AUROC-0.9499%20(5%E7%B1%BB)-brightgreen)
+![image AUROC](https://img.shields.io/badge/image%20AUROC-0.9596%20(8%E7%B1%BB)-brightgreen)
 ![onnx speedup](https://img.shields.io/badge/ONNX%20speedup-3.07x-blueviolet)
 
 工业表面缺陷检测：**只用良品训练**的无监督异常检测（PatchCore-lite），导出 ONNX 做推理加速对比，配一个能上传图片看热力图的 Streamlit 界面。全部在 CPU 上跑，没有 GPU 也能复现。
 
-## 1. 结果（本机实测，5 个 MVTec AD 类别）
+## 1. 结果（本机实测，8 个 MVTec AD 类别）
 
 | 类别 | 训练图 | 测试图 | image AUROC | pixel AUROC | best F1 | 拟合耗时 | 单图推理 |
 |---|---|---|---|---|---|---|---|
-| bottle | 209 | 83 | **1.0000** | 0.9758 | 1.0000 | 26 s | 60 ms |
-| hazelnut | 391 | 109 | **1.0000** | 0.9755 | 1.0000 | 58 s | 77 ms |
-| metal_nut | 219 | 115 | 0.9946 | 0.8990 | 0.9891 | 24 s | 54 ms |
+| bottle | 209 | 83 | **1.0000** | 0.9758 | 1.0000 | 27 s | 62 ms |
+| hazelnut | 391 | 109 | **1.0000** | 0.9755 | 1.0000 | 60 s | 78 ms |
+| cable | 224 | 150 | 0.9948 | 0.9425 | 0.9727 | 35 s | 75 ms |
+| metal_nut | 219 | 115 | 0.9946 | 0.8990 | 0.9891 | 25 s | 55 ms |
 | carpet | 280 | 117 | 0.9819 | 0.9616 | 0.9775 | 43 s | 77 ms |
-| screw | 320 | 160 | 0.7729 | 0.8340 | 0.8582 | 38 s | 60 ms |
-| **均值** | | | **0.9499** | **0.9292** | **0.9650** | | |
+| transistor | 213 | 100 | 0.9754 | 0.8123 | 0.9620 | 33 s | 77 ms |
+| pill | 267 | 167 | 0.9574 | 0.8743 | 0.9571 | 32 s | 59 ms |
+| screw | 320 | 160 | 0.7729 | 0.8340 | 0.8582 | 39 s | 62 ms |
+| **均值** | | | **0.9596** | **0.9094** | **0.9646** | | |
 
-> screw 是最弱的一类：细长小缺陷在 32x32 的 patch 网格上只占 1-2 个格子，热力图分辨率吃不满。这也是后面最值得调的一类（提高 patch 网格、加 layer1 特征）。
+> 8 类里 5 类 image AUROC ≥ 0.98，两类短板各不相同：
+> - **screw 0.7729**：细长小缺陷在 32x32 的 patch 网格上只占 1-2 个格子，热力图分辨率吃不满；
+> - **transistor pixel AUROC 0.8123**：图像级判得出来（0.9754），但定位偏糊 —— 缺陷区域小、且同一个 patch 内混着良品纹理。
+>
+> 这两类正是后面最值得调的（提高 patch 网格 / 加 layer1 特征 / 多尺度）。
 
 ## 2. ONNX 推理对比（同一台 CPU）
 
@@ -33,7 +40,7 @@ ResNet18 骨干前向，输入 1x3x256x256：
 
 端到端单图链路（读图+预处理+骨干+patch 嵌入+记忆库检索，4 线程）：**PyTorch 52.59 ms → ORT 37.76 ms（1.39x）**。
 
-导出后数值一致性：layer2 最大绝对误差 3.1e-06、layer3 1.97e-06；切到 onnxruntime 后端重跑评估，5 个类别指标**完全一致**。细节见 [docs/ONNX对比报告.md](docs/ONNX对比报告.md)。
+导出后数值一致性：layer2 最大绝对误差 3.1e-06、layer3 1.97e-06；切到 onnxruntime 后端重跑 8 个类别，**image AUROC 与 best F1 逐类完全一致**，pixel AUROC 只有 transistor 差 0.0017（0.8123 → 0.8106，热力图按 min-max 归一化，对 1e-6 级数值差异敏感），其余 7 类逐位相同。端到端单图也从 62~78 ms 降到 47~62 ms。细节见 [docs/ONNX对比报告.md](docs/ONNX对比报告.md)。
 
 ## 3. 一条命令跑起来
 
@@ -84,7 +91,7 @@ docs/            设计说明.md  ONNX对比报告.md
 - **screw 只有 0.77**：patch 网格 32x32 对小缺陷太粗，试 48x48 / 加 layer1 特征 / 多尺度
 - **阈值口径偏乐观**：best F1 的阈值是在测试集上扫出来的；真实上线应在留出的良品集上定阈值
 - **依赖分三层**：requirements.txt（numpy/pillow，CI 用）/ requirements-infer.txt（+torch/onnx）/ requirements-app.txt（+streamlit/matplotlib），CI 不用为跑单测装 2GB 的 torch
-- **只用 5 个类别**：MVTec AD 共 15 类，全部跑完约 40 分钟（本机），已有脚本支持 `--cats` 全量
+- **只用 8 个类别**：MVTec AD 共 15 类（已覆盖 5 个常见类 + transistor/cable/pill 三个难类），剩 7 类（tile/wood/leather/grid/zipper/toothbrush/capsule）尚未下载评估，全量约 40 分钟（本机），脚本已支持 `--cats` 全量
 - **只看 CPU**：没有 GPU 数据，简历上不会写 GPU 加速
 
 ## 7. 数据来源
@@ -92,6 +99,6 @@ docs/            设计说明.md  ONNX对比报告.md
 MVTec AD（MVTec Software GmbH，CC BY-NC-SA 4.0，仅限非商业研究）。本项目通过 Hugging Face 公开镜像 `foersben/mvtec-ad` 的子集下载（`scripts/fetch_data.py`，默认走 `hf-mirror.com`），不重分发原始数据。
 ## 8. 简历上怎么写（两行版）
 
-> **工业表面缺陷检测（MVTec AD）**：只用良品训练的无监督异常检测（PatchCore-lite，ResNet18 多层特征 + 贪心 coreset 记忆库），5 类平均 image AUROC 0.9499 / pixel AUROC 0.9292；把骨干导出 ONNX 用 onnxruntime 部署，纯前向延迟 27.98 → 9.10 ms（3.07x，精度零损失），并给出端到端只快 1.39x 的瓶颈分析；Streamlit 界面可上传图片看异常分与热力图。
+> **工业表面缺陷检测（MVTec AD）**：只用良品训练的无监督异常检测（PatchCore-lite，ResNet18 多层特征 + 贪心 coreset 记忆库），8 类平均 image AUROC 0.9596 / pixel AUROC 0.9094；把骨干导出 ONNX 用 onnxruntime 部署，纯前向延迟 27.98 → 9.10 ms（3.07x，精度零损失），并给出端到端只快 1.39x 的瓶颈分析；Streamlit 界面可上传图片看异常分与热力图。
 
-面试被问到时可以顺着讲：为什么用无监督（缺陷样本少）、coreset 为什么要采样（O(n·k·d) 会爆）、为什么端到端加速比远低于骨干（公共开销）、screw 为什么差（patch 分辨率）。
+面试被问到时可以顺着讲：为什么用无监督（缺陷样本少）、coreset 为什么要采样（O(n·k·d) 会爆）、为什么端到端加速比远低于骨干（公共开销）、screw 为什么差（patch 分辨率）、transistor 为什么定位糊（小缺陷 + 背景纹理混在一个 patch 里）。

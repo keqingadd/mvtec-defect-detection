@@ -1,7 +1,7 @@
 """一条命令跑完：下数据（可选）→ 拟合+评估 → 导出 ONNX → 推理性能对比。
 
 用法:
-    python scripts/run_all.py                       # 用已有数据，跑 5 个类别
+    python scripts/run_all.py                       # 用已有数据，跑默认 8 个类别（缺数据的类会自动跳过）
     python scripts/run_all.py --fetch --cats bottle # 先下数据
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ def run(args: list[str]) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cats", default="bottle,hazelnut,screw,metal_nut,carpet")
+    ap.add_argument("--cats", default="bottle,hazelnut,screw,metal_nut,carpet,transistor,cable,pill")
     ap.add_argument("--fetch", action="store_true")
     ap.add_argument("--skip-bench", action="store_true")
     args = ap.parse_args()
