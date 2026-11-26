@@ -42,11 +42,20 @@ def overlay(img: np.ndarray, heat: np.ndarray, alpha: float = 0.45) -> np.ndarra
     return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
+def sample_files(cat_root: Path, limit_per_kind: int = 3) -> list[Path]:
+    """测试集里挑几个样例：良品各类缺陷各取前几张。"""
+    out: list[Path] = []
+    for sub in sorted((cat_root / "test").iterdir()):
+        if sub.is_dir():
+            out.extend(sorted(sub.glob("*"))[:limit_per_kind])
+    return out
+
+
 def main() -> None:
     st.set_page_config(page_title="MVTec 缺陷检测", layout="wide")
     st.title("工业表面缺陷检测（PatchCore-lite + ONNX）")
 
-    cats = io_utils.available_categories(MODELS)
+    cats = io_utils.trained_categories(MODELS)
     if not cats:
         st.error("还没有训练好的模型，请先运行：python scripts/fit_and_eval.py --cats bottle")
         return
@@ -64,9 +73,17 @@ def main() -> None:
     with col1:
         up = st.file_uploader("上传图片", type=["png", "jpg", "jpeg", "bmp"])
         pick = None
-        if up is None and (DATA / cat / "test").exists() and (DATA / cat / "test" / "good").exists():
-            goods = sorted((DATA / cat / "test" / "good").glob("*"))[:5]
-            pick = st.selectbox("或选择测试集样例", [p.name for p in goods]) if goods else None
+        if up is None and (DATA / cat / "test").exists():
+            samples = sample_files(DATA / cat, limit_per_kind=3)
+            pick = (
+                st.selectbox(
+                    "或选择测试集样例",
+                    samples,
+                    format_func=lambda p: f"{p.parent.name}/{p.name}",
+                )
+                if samples
+                else None
+            )
 
     img_path = None
     if up is not None:
@@ -74,7 +91,7 @@ def main() -> None:
         tmp.write_bytes(up.getvalue())
         img_path = tmp
     elif pick:
-        img_path = DATA / cat / "test" / "good" / pick
+        img_path = pick
 
     if img_path is None:
         st.info("先给一张图。")
@@ -87,8 +104,11 @@ def main() -> None:
 
     with col2:
         st.metric("异常分", f"{res['score']:.4f}", f"阈值 {res['threshold']:.4f}")
-        st.success("判定：异常（疑似缺陷）") if res["is_defect"] else st.info("判定：正常")
-        st.caption(f"后端 {backend} · 单图 {dt:.1f} ms · 记忆库 {len(det.bank)} patches")
+        if res["is_defect"]:
+            st.success("判定：异常（疑似缺陷）")
+        else:
+            st.info("判定：正常")
+        st.caption(f"后端 {backend} · 单图 {dt:.1f} ms · 记忆库 {len(det.bank)} patches · {Path(img_path).parent.name}")
 
     c1, c2 = st.columns(2)
     c1.image(img, caption="原图", use_container_width=True)

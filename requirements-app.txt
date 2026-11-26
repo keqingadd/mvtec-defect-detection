@@ -1,0 +1,4 @@
+# 界面与图表
+-r requirements-infer.txt
+streamlit>=1.30
+matplotlib>=3.8

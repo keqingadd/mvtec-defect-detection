@@ -38,10 +38,15 @@ ResNet18 骨干前向，输入 1x3x256x256：
 ## 3. 一条命令跑起来
 
 ```bash
-python scripts/run_all.py                  # 用已有数据：拟合+评估 -> 导出 ONNX -> 跑推理对比
-python scripts/run_all.py --fetch --cats bottle,hazelnut   # 连数据一起下（走 hf-mirror）
-streamlit run app/streamlit_app.py         # 打开界面：上传图 -> 异常分 + 热力图
+python -m pip install -r requirements-infer.txt   # 首装依赖（CPU 版 torch）
+python scripts/run_all.py                         # 用已有数据：拟合+评估 -> 导出 ONNX -> 跑推理对比
+python scripts/run_all.py --fetch --cats bottle   # 连数据一起下（走 hf-mirror）
+streamlit run app/streamlit_app.py                # 界面：选类别 -> 挑图 -> 异常分 + 热力图
 ```
+
+界面长这样（bottle 类，broken_large 缺陷，异常分 0.3466 远高于阈值 0.1186，热力图正好落在瓶口裂纹上）：
+
+![界面截图](docs/ui.jpg)
 
 只验链路、不下数据也能跑（CI 里就是这么做的）：
 
@@ -78,6 +83,7 @@ docs/            设计说明.md  ONNX对比报告.md
 
 - **screw 只有 0.77**：patch 网格 32x32 对小缺陷太粗，试 48x48 / 加 layer1 特征 / 多尺度
 - **阈值口径偏乐观**：best F1 的阈值是在测试集上扫出来的；真实上线应在留出的良品集上定阈值
+- **依赖分三层**：requirements.txt（numpy/pillow，CI 用）/ requirements-infer.txt（+torch/onnx）/ requirements-app.txt（+streamlit/matplotlib），CI 不用为跑单测装 2GB 的 torch
 - **只用 5 个类别**：MVTec AD 共 15 类，全部跑完约 40 分钟（本机），已有脚本支持 `--cats` 全量
 - **只看 CPU**：没有 GPU 数据，简历上不会写 GPU 加速
 

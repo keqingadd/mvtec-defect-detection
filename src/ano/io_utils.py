@@ -53,6 +53,14 @@ def read_mask(path: Path, size: int) -> np.ndarray:
 
 
 def available_categories(root: Path) -> list[str]:
+    """数据集目录下的类别（看 train/good 是否存在）。"""
     if not root.exists():
         return []
     return sorted(p.name for p in root.iterdir() if (p / "train" / "good").is_dir())
+
+
+def trained_categories(models_root: Path) -> list[str]:
+    """模型目录下已训练好的类别（看 cores.npy 是否存在）。"""
+    if not models_root.exists():
+        return []
+    return sorted(p.name for p in models_root.iterdir() if (p / "cores.npy").exists())

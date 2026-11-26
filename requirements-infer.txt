@@ -1,0 +1,7 @@
+# 推理/训练依赖：装 torch 才能跑真实 MVTec 数据
+-r requirements.txt
+torch>=2.2
+torchvision>=0.17
+onnx>=1.16
+onnxruntime>=1.17
+huggingface_hub>=0.23
