@@ -90,3 +90,8 @@ docs/            设计说明.md  ONNX对比报告.md
 ## 7. 数据来源
 
 MVTec AD（MVTec Software GmbH，CC BY-NC-SA 4.0，仅限非商业研究）。本项目通过 Hugging Face 公开镜像 `foersben/mvtec-ad` 的子集下载（`scripts/fetch_data.py`，默认走 `hf-mirror.com`），不重分发原始数据。
+## 8. 简历上怎么写（两行版）
+
+> **工业表面缺陷检测（MVTec AD）**：只用良品训练的无监督异常检测（PatchCore-lite，ResNet18 多层特征 + 贪心 coreset 记忆库），5 类平均 image AUROC 0.9499 / pixel AUROC 0.9292；把骨干导出 ONNX 用 onnxruntime 部署，纯前向延迟 27.98 → 9.10 ms（3.07x，精度零损失），并给出端到端只快 1.39x 的瓶颈分析；Streamlit 界面可上传图片看异常分与热力图。
+
+面试被问到时可以顺着讲：为什么用无监督（缺陷样本少）、coreset 为什么要采样（O(n·k·d) 会爆）、为什么端到端加速比远低于骨干（公共开销）、screw 为什么差（patch 分辨率）。
