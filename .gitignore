@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+data/
+models/
+reports/*.json
+reports/*.html
+reports/*.png
+_upload.png
+.tmp/

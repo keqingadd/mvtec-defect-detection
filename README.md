@@ -1,0 +1,86 @@
+# MVTec AD 表面缺陷检测：PatchCore-lite + ONNX 推理 + Streamlit 界面
+
+![ci](https://github.com/keqingadd/mvtec-defect-detection/actions/workflows/ci.yml/badge.svg)
+![python](https://img.shields.io/badge/python-3.12-blue)
+![image AUROC](https://img.shields.io/badge/image%20AUROC-0.9499%20(5%E7%B1%BB)-brightgreen)
+![onnx speedup](https://img.shields.io/badge/ONNX%20speedup-3.07x-blueviolet)
+
+工业表面缺陷检测：**只用良品训练**的无监督异常检测（PatchCore-lite），导出 ONNX 做推理加速对比，配一个能上传图片看热力图的 Streamlit 界面。全部在 CPU 上跑，没有 GPU 也能复现。
+
+## 1. 结果（本机实测，5 个 MVTec AD 类别）
+
+| 类别 | 训练图 | 测试图 | image AUROC | pixel AUROC | best F1 | 拟合耗时 | 单图推理 |
+|---|---|---|---|---|---|---|---|
+| bottle | 209 | 83 | **1.0000** | 0.9758 | 1.0000 | 26 s | 60 ms |
+| hazelnut | 391 | 109 | **1.0000** | 0.9755 | 1.0000 | 58 s | 77 ms |
+| metal_nut | 219 | 115 | 0.9946 | 0.8990 | 0.9891 | 24 s | 54 ms |
+| carpet | 280 | 117 | 0.9819 | 0.9616 | 0.9775 | 43 s | 77 ms |
+| screw | 320 | 160 | 0.7729 | 0.8340 | 0.8582 | 38 s | 60 ms |
+| **均值** | | | **0.9499** | **0.9292** | **0.9650** | | |
+
+> screw 是最弱的一类：细长小缺陷在 32x32 的 patch 网格上只占 1-2 个格子，热力图分辨率吃不满。这也是后面最值得调的一类（提高 patch 网格、加 layer1 特征）。
+
+## 2. ONNX 推理对比（同一台 CPU）
+
+ResNet18 骨干前向，输入 1x3x256x256：
+
+| 线程 | batch | PyTorch p50 | ONNX Runtime p50 | 加速比 |
+|---|---|---|---|---|
+| 1 | 1 | 55.54 ms | 23.50 ms | 2.36x |
+| 4 | 1 | 27.98 ms | 9.10 ms | **3.07x** |
+| 8 | 1 | 20.23 ms | 6.42 ms | 3.15x |
+| 8 | 8 | 136.71 ms | 48.47 ms | 2.82x（吞吐 58.5 → 165.0 img/s） |
+
+端到端单图链路（读图+预处理+骨干+patch 嵌入+记忆库检索，4 线程）：**PyTorch 52.59 ms → ORT 37.76 ms（1.39x）**。
+
+导出后数值一致性：layer2 最大绝对误差 3.1e-06、layer3 1.97e-06；切到 onnxruntime 后端重跑评估，5 个类别指标**完全一致**。细节见 [docs/ONNX对比报告.md](docs/ONNX对比报告.md)。
+
+## 3. 一条命令跑起来
+
+```bash
+python scripts/run_all.py                  # 用已有数据：拟合+评估 -> 导出 ONNX -> 跑推理对比
+python scripts/run_all.py --fetch --cats bottle,hazelnut   # 连数据一起下（走 hf-mirror）
+streamlit run app/streamlit_app.py         # 打开界面：上传图 -> 异常分 + 热力图
+```
+
+只验链路、不下数据也能跑（CI 里就是这么做的）：
+
+```bash
+python -m pytest tests -q          # 15 条单测，纯 numpy，不需要 torch
+python scripts/smoke_synthetic.py  # 合成数据端到端冒烟：AUROC = 1.0000
+```
+
+## 4. 它是怎么工作的
+
+```
+良品图 --resize 256--> ResNet18(ImageNet) --layer2 128x32x32
+                                          --layer3 256x16x16
+                       上采样对齐 + 拼接成 384 维 patch（32x32=1024 个）
+                       3x3 邻域平均平滑 -> 贪心 coreset 采样 5% -> 记忆库
+```
+
+- 测试图走同一条路得到 patch 特征，和记忆库算余弦相似度，**异常分 = 1 - 最大相似度**
+- 图像级分数取所有 patch 的最大值；像素级热力图 = patch 分数上采样回原图
+- 阈值 = 良品训练集分数的 99.5% 分位数（不需要任何缺陷样本）
+- 全流程免训练、免反向传播：**拟合一个类别 20-60 秒**，全靠 ImageNet 预训练特征
+
+## 5. 目录
+
+```
+src/ano/         features.py(骨干, torch+onnx 两条路径) memory_bank.py(coreset) detector.py metrics.py io_utils.py
+scripts/         fetch_data.py fit_and_eval.py export_onnx.py bench_infer.py smoke_synthetic.py run_all.py
+app/             streamlit_app.py
+tests/           15 条单测（metrics / memory_bank / detector）
+docs/            设计说明.md  ONNX对比报告.md
+```
+
+## 6. 局限与下一步
+
+- **screw 只有 0.77**：patch 网格 32x32 对小缺陷太粗，试 48x48 / 加 layer1 特征 / 多尺度
+- **阈值口径偏乐观**：best F1 的阈值是在测试集上扫出来的；真实上线应在留出的良品集上定阈值
+- **只用 5 个类别**：MVTec AD 共 15 类，全部跑完约 40 分钟（本机），已有脚本支持 `--cats` 全量
+- **只看 CPU**：没有 GPU 数据，简历上不会写 GPU 加速
+
+## 7. 数据来源
+
+MVTec AD（MVTec Software GmbH，CC BY-NC-SA 4.0，仅限非商业研究）。本项目通过 Hugging Face 公开镜像 `foersben/mvtec-ad` 的子集下载（`scripts/fetch_data.py`，默认走 `hf-mirror.com`），不重分发原始数据。

@@ -1,0 +1,10 @@
+# 运行依赖（CPU 即可）
+numpy>=1.26
+pillow>=10.0
+torch>=2.2
+torchvision>=0.17
+onnx>=1.16
+onnxruntime>=1.17
+matplotlib>=3.8
+streamlit>=1.30
+huggingface_hub>=0.23
