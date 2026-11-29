@@ -4,6 +4,7 @@
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![image AUROC](https://img.shields.io/badge/image%20AUROC-0.9540%20(15%E7%B1%BB)-brightgreen)
 ![onnx speedup](https://img.shields.io/badge/ONNX%20speedup-3.07x-blueviolet)
+![int8](https://img.shields.io/badge/INT8-2.72MB%20(3.9x)-orange)
 
 工业表面缺陷检测：**只用良品训练**的无监督异常检测（PatchCore-lite），导出 ONNX 做推理加速对比，配一个能上传图片看热力图的 Streamlit 界面。全部在 CPU 上跑，没有 GPU 也能复现。
 
@@ -53,12 +54,43 @@ ResNet18 骨干前向，输入 1x3x256x256：
 
 导出后数值一致性：layer2 最大绝对误差 3.1e-06、layer3 1.97e-06；切到 onnxruntime 后端重跑**全部 15 类**，**image AUROC 与 best F1 逐类逐位一致**（均值 0.9540 / 0.9619），pixel AUROC 只有 transistor 差 0.0017（0.8123 → 0.8106，热力图按 min-max 归一化，对 1e-6 级数值差异敏感），其余 14 类逐位相同。端到端单图 15 类均值 **68.3 ms → 56.8 ms**（单类 53~77 ms 降到 44~68 ms），拟合 15 类合计 492 s → 397 s。细节见 [docs/ONNX对比报告.md](docs/ONNX对比报告.md)。
 
-## 3. 一条命令跑起来
+## 3. 端侧部署：INT8 量化对照（x86 CPU 实测，ARM 未实测）
+
+把骨干 `backbone.onnx` 量化成 INT8，在**同一颗 CPU、同一套记忆库**上跑完整 15 类评测，一条命令复现：
+
+```bash
+python scripts/quantize_and_bench.py --cats all      # FP32 / INT8 dynamic / INT8 static 三档，15 类全量
+```
+
+| 配置 | 体积 MB | image AUROC | pixel AUROC | best F1 | 骨干 p50 ms | 单帧 p50 ms | 单帧 p95 ms | 峰值内存 MB |
+|---|---|---|---|---|---|---|---|---|
+| FP32 onnxruntime | 10.61 | **0.9540** | **0.9233** | **0.9619** | 6.78 | 63.32 | 68.76 | 132.1 |
+| INT8 dynamic（权重 INT8/激活 FP32） | 2.69（**3.94x**） | 0.9549 | 0.9150 | 0.9618 | 108.38 | 156.38 | 165.64 | 131.0 |
+| INT8 static QDQ（每通道，MinMax 校准 48 张良品） | 2.72（**3.90x**） | 0.9527 | 0.9189 | 0.9593 | 6.59 | 62.88 | 71.42 | 135.1 |
+
+- 硬件：Intel Core i5-14600KF（14 核 20 线程）/ 32 GB / Windows 11；onnxruntime 1.32.0 CPUExecutionProvider，intra_op 4 线程。
+- 延迟口径：读图 + 预处理 + 骨干 + patch 嵌入 + 记忆库打分（不含模型加载）；每类 warmup 3 次、取 20 次中位数再对 15 类求均值。
+- 内存口径：每个配置在独立子进程里跑，记该进程 RSS 峰值（含 Python/onnxruntime 基础开销，所以三档差别不大）。
+- FP32 这一行比第 2 节略低（pixel 0.9233 vs 0.9234）是四舍五入；transistor 的 pixel 在本表是 0.8106（onnxruntime 口径，torch 口径 0.8123，见第 2 节）。
+
+结论四条，好话坏话都写：
+
+1. **体积是主要收益**：10.61 MB → 2.72 MB（3.90x），静态量化把 15 类整体 image AUROC 只压了 0.0013（0.9540→0.9527）、F1 只压 0.0026，pixel AUROC 压了 0.0044。
+2. **本机延迟没有收益**：骨干 6.78 → 6.59 ms（-3%），端到端单帧 63.32 → 62.88 ms。原因有两层：x86 上 onnxruntime 的 FP32 卷积（MLAS）本来就快，QDQ 的 int8 卷积加进量化/反量化节点后抵掉了算力收益；端到端里预处理与记忆库检索是公共开销，量化管不到。另外实测 QuantFormat.QOperator（QLinearConv）在这台机器上反而 104 ms，官方也警告 x64 上 QOperator 性能差，所以本表用 QDQ。
+3. **动态量化在 CPU 上是负优化**：体积一样降到 2.69 MB，但骨干慢 16 倍（6.78→108.38 ms），因为 onnxruntime 把 Conv 换成 ConvInteger，CPU 侧没有优化内核。CNN 端侧量化应当用静态 QDQ，这条是选型结论，比数字本身更有用。
+4. **掉点集中在小目标/低对比度类**：image AUROC 掉最多的是 capsule（-0.0363）、pill（-0.0185）、transistor（-0.0146）；pixel AUROC 掉最多的是 pill（-0.0244）、toothbrush（-0.0243）、capsule（-0.0077）。这些类的缺陷小、对比度低，单个 patch 的弱响应被每张量激活量化误差抹平。反向的 toothbrush image +0.0417、screw +0.0021 是测试集小（42 / 160 张）带来的抖动，不代表量化变好。
+
+> **诚实声明**：没有 ARM 板，以上全部是 x86 CPU 数据，README 与简历都写「x86 CPU INT8」，不写「已在边缘设备部署」。上板后的收益（ARM NEON int8 内核）未实测。
+
+逐类明细见 [reports/量化对照表.md](reports/量化对照表.md)（脚本自动生成，14 处数字不许手改），方法、选型与失败分析见 [docs/量化与端侧部署.md](docs/量化与端侧部署.md)。
+
+## 4. 一条命令跑起来
 
 ```bash
 python -m pip install -r requirements-infer.txt   # 首装依赖（CPU 版 torch）
 python scripts/run_all.py                         # 用已有数据：拟合+评估 -> 导出 ONNX -> 跑推理对比
 python scripts/run_all.py --fetch --cats bottle   # 连数据一起下（走 hf-mirror）
+python scripts/quantize_and_bench.py --cats all   # INT8 量化对照表（体积/精度/延迟/内存）
 streamlit run app/streamlit_app.py                # 界面：选类别 -> 挑图 -> 异常分 + 热力图
 ```
 
@@ -73,7 +105,7 @@ python -m pytest tests -q          # 15 条单测，纯 numpy，不需要 torch
 python scripts/smoke_synthetic.py  # 合成数据端到端冒烟：AUROC = 1.0000
 ```
 
-## 4. 它是怎么工作的
+## 5. 它是怎么工作的
 
 ```
 良品图 --resize 256--> ResNet18(ImageNet) --layer2 128x32x32
@@ -87,29 +119,34 @@ python scripts/smoke_synthetic.py  # 合成数据端到端冒烟：AUROC = 1.000
 - 阈值 = 良品训练集分数的 99.5% 分位数（不需要任何缺陷样本）
 - 全流程免训练、免反向传播：**拟合一个类别 20-60 秒**，全靠 ImageNet 预训练特征
 
-## 5. 目录
+## 6. 目录
 
 ```
 src/ano/         features.py(骨干, torch+onnx 两条路径) memory_bank.py(coreset) detector.py metrics.py io_utils.py
 scripts/         fetch_data.py fit_and_eval.py export_onnx.py bench_infer.py smoke_synthetic.py run_all.py
+                 quantize_and_bench.py（INT8 量化 + 对照表）
 app/             streamlit_app.py
-tests/           15 条单测（metrics / memory_bank / detector）
-docs/            设计说明.md  ONNX对比报告.md
+tests/           18 条单测（metrics / memory_bank / detector / 量化链路）
+docs/            设计说明.md  ONNX对比报告.md  量化与端侧部署.md
+reports/         量化对照表.md（脚本生成）+ 各类 metrics/summary（json 不入库）
 ```
 
-## 6. 局限与下一步
+## 7. 局限与下一步
 
 - **screw 只有 0.77**：patch 网格 32x32 对小缺陷太粗，试 48x48 / 加 layer1 特征 / 多尺度
 - **阈值口径偏乐观**：best F1 的阈值是在测试集上扫出来的；真实上线应在留出的良品集上定阈值
 - **依赖分三层**：requirements.txt（numpy/pillow，CI 用）/ requirements-infer.txt（+torch/onnx）/ requirements-app.txt（+streamlit/matplotlib），CI 不用为跑单测装 2GB 的 torch
 - **15 类已全覆盖，但没有逐类调参**：coreset 比例（0.05）、patch 网格（32x32）、top-k 全部 15 类共用一套超参，screw/grid/toothbrush 的短板很可能靠逐类调参能补一部分，本轮没做
 - **只看 CPU**：没有 GPU 数据，简历上不会写 GPU 加速
+- **量化只在 x86 上验过**：INT8 静态量化把体积压到 3.9x，但在这颗 i5 上延迟没收益（骨干 6.78→6.59 ms）；ARM 板（树莓派/Jetson/RK3588）未实测，不上板就不写「边缘部署」
 
-## 7. 数据来源
+## 8. 数据来源
 
 MVTec AD（MVTec Software GmbH，CC BY-NC-SA 4.0，仅限非商业研究）。本项目通过 Hugging Face 公开镜像 `foersben/mvtec-ad` 的子集下载（`scripts/fetch_data.py`，默认走 `hf-mirror.com`），不重分发原始数据。
-## 8. 简历上怎么写（两行版）
+## 9. 简历上怎么写（两行版）
 
 > **工业表面缺陷检测（MVTec AD 15 类）**：只用良品训练的无监督异常检测（PatchCore-lite，ResNet18 多层特征 + 贪心 coreset 记忆库），全 15 类平均 image AUROC 0.9540 / pixel AUROC 0.9234，全程 CPU（单类拟合 9~59 s、单图推理 53~77 ms）；把骨干导出 ONNX 用 onnxruntime 部署，纯前向 27.98 → 9.10 ms（3.07x）、15 类 image AUROC 与 F1 逐类逐位一致，并如实给出端到端只有 1.2~1.4x 的瓶颈分析（预处理与记忆库检索是公共开销）；Streamlit 界面可上传图片看异常分与热力图。
+
+> **其他实践（端侧部署）**：MVTec 模型 INT8 静态量化后体积 **10.61 MB → 2.72 MB（3.90x）**，15 类 image AUROC 0.9540→0.9527、pixel 0.9233→0.9189（掉点 ≤0.005）；x86 CPU 单帧 63.3→62.9 ms（持平，如实写）；同时实测出动态量化在 CPU 上因 ConvInteger 无优化核反而慢 16 倍，量化脚本与对照表已开源。
 
 面试被问到时可以顺着讲：为什么用无监督（缺陷样本少）、coreset 为什么要采样（O(n·k·d) 会爆）、为什么端到端加速比远低于骨干（公共开销）、screw 为什么差（patch 分辨率不够）、grid 为什么图像级弱但像素级强（整图最大分拉不开）、toothbrush 为什么差（只有 60 张良品，记忆库覆盖不足）、transistor 为什么定位糊（小缺陷 + 背景纹理混在一个 patch 里）。
