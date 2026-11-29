@@ -143,6 +143,7 @@ reports/         量化对照表.md（脚本生成）+ 各类 metrics/summary（
 ## 8. 数据来源
 
 MVTec AD（MVTec Software GmbH，CC BY-NC-SA 4.0，仅限非商业研究）。本项目通过 Hugging Face 公开镜像 `foersben/mvtec-ad` 的子集下载（`scripts/fetch_data.py`，默认走 `hf-mirror.com`），不重分发原始数据。
+
 ## 9. 简历上怎么写（两行版）
 
 > **工业表面缺陷检测（MVTec AD 15 类）**：只用良品训练的无监督异常检测（PatchCore-lite，ResNet18 多层特征 + 贪心 coreset 记忆库），全 15 类平均 image AUROC 0.9540 / pixel AUROC 0.9234，全程 CPU（单类拟合 9~59 s、单图推理 53~77 ms）；把骨干导出 ONNX 用 onnxruntime 部署，纯前向 27.98 → 9.10 ms（3.07x）、15 类 image AUROC 与 F1 逐类逐位一致，并如实给出端到端只有 1.2~1.4x 的瓶颈分析（预处理与记忆库检索是公共开销）；Streamlit 界面可上传图片看异常分与热力图。
