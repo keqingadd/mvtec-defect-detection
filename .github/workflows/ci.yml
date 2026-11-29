@@ -39,4 +39,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install numpy pillow pytest onnx onnxruntime psutil
       - name: 量化链路测试（现造小 CNN：dynamic + static 两档）
-        run: python -m pytest tests/test_quantization.py -q
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_quantization.py -q -rs | tee /tmp/q.log
+          # 依赖漏装时 importorskip 会静默跳过，这里把"跳过"也算失败
+          grep -qE "^3 passed" /tmp/q.log || { echo "量化用例没有真实执行（被跳过或数量不符）"; cat /tmp/q.log; exit 1; }
