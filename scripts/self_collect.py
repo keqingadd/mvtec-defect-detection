@@ -51,45 +51,24 @@ def build_extractor(backend: str, threads: int):
     return features.TorchFeatureExtractor(spec, device="cpu"), spec
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="自采照片评测（拟合 + 阈值标定 + 检出率）")
-    ap.add_argument("--root", default="data/self", help="自采数据根目录")
-    ap.add_argument("--name", required=True, help="子目录名，例如 bottle")
-    ap.add_argument("--split", type=float, default=0.7, help="良品照片中用于拟合的比例（其余用于标定阈值）")
-    ap.add_argument("--quantile", type=float, default=0.99, help="阈值取标定集分数的分位数")
-    ap.add_argument("--coreset-ratio", type=float, default=0.2, help="自采数据量小，默认保留更多 coreset")
-    ap.add_argument("--size", type=int, default=32, help="patch 网格边长")
-    ap.add_argument("--input-size", type=int, default=256)
-    ap.add_argument("--backend", default="onnxruntime", choices=["torch", "onnxruntime"])
-    ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out", default="reports")
-    args = ap.parse_args()
-
-    base = Path(args.root) / args.name
-    good = collect(base / "good")
-    bad = collect(base / "defect")
-    if len(good) < 4:
-        raise SystemExit(f"良品照片太少（{len(good)} 张），至少 4 张，建议 10 张")
-    if not bad:
-        raise SystemExit("缺陷目录为空，至少 1 张缺陷照片")
-
-    rng = random.Random(args.seed)
+def _evaluate(good, bad, args, extractor, spec, seed):
+    """一次随机划分：拟合记忆库 -> 标定阈值 -> 打分。"""
+    rng = random.Random(seed)
     idx = list(range(len(good)))
     rng.shuffle(idx)
-    n_fit = max(3, int(round(len(good) * args.split))) if len(good) >= 8 else len(good)
-    n_fit = min(n_fit, len(good) - 1) if len(good) >= 8 else n_fit
+    if len(good) >= 8:
+        n_fit = min(max(3, int(round(len(good) * args.split))), len(good) - 1)
+    else:
+        n_fit = len(good)
     fit_paths = [good[i] for i in idx[:n_fit]]
     cal_paths = [good[i] for i in idx[n_fit:]] or fit_paths
-    independent = len(cal_paths) != len(fit_paths)
 
-    extractor, spec = build_extractor(args.backend, args.threads)
     cfg = det_mod.DetectorConfig(
         size=args.size,
         coreset_ratio=args.coreset_ratio,
         topk=1,
         input_size=args.input_size,
-        seed=args.seed,
+        seed=seed,
     )
     det = det_mod.Detector.fit(fit_paths, extractor, cfg, spec)
     if len(cal_paths) >= 20:
@@ -97,17 +76,64 @@ def main() -> int:
         calib_method = f"标定集 {args.quantile:.0%} 分位"
     else:
         # 样本少于 20 张时分位数极不稳定（3 张时 99% 分位≈最大值且会跳变），改用标定集最大值
-        det.threshold = max(det.score_image(p)[0] for p in cal_paths) * (1.0 + 1e-6)  # 判定用 >=，留一点余量
+        det.threshold = max(det.score_image(q)[0] for q in cal_paths) * (1.0 + 1e-6)  # 判定用 >=，留余量
         calib_method = "标定集最大值（样本 <20，分位数不可靠）"
 
-    def scores(paths):
-        return [float(det.score_image(p)[0]) for p in paths]
-
-    cal_scores = scores(cal_paths)
-    bad_scores = scores(bad)
+    cal_scores = [float(det.score_image(q)[0]) for q in cal_paths]
+    bad_scores = [float(det.score_image(q)[0]) for q in bad]
     thr = float(det.threshold)
-    fp = sum(1 for s in cal_scores if s >= thr) / max(1, len(cal_scores))
-    tp = sum(1 for s in bad_scores if s >= thr) / max(1, len(bad_scores))
+    return {
+        "seed": seed,
+        "n_fit": len(fit_paths),
+        "n_calib": len(cal_paths),
+        "threshold": thr,
+        "calib_method": calib_method,
+        "good_scores": cal_scores,
+        "defect_scores": bad_scores,
+        "good_hits": sum(1 for v in cal_scores if v >= thr),
+        "defect_hits": sum(1 for v in bad_scores if v >= thr),
+        "bank_patches": int(len(det.bank.cores)),
+        "good_files": [str(q.relative_to(base_root)) for q in cal_paths],
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="自采照片评测（拟合 + 阈值标定 + 检出率）")
+    ap.add_argument("--root", default="data/self", help="自采数据根目录")
+    ap.add_argument("--name", required=True, help="子目录名，例如 cup")
+    ap.add_argument("--split", type=float, default=0.7, help="良品照片中用于拟合的比例（其余用于标定阈值）")
+    ap.add_argument("--quantile", type=float, default=0.99, help="标定集 ≥20 张时阈值取的分位数")
+    ap.add_argument("--coreset-ratio", type=float, default=0.2, help="自采数据量小，默认保留更多 coreset")
+    ap.add_argument("--size", type=int, default=32, help="patch 网格边长")
+    ap.add_argument("--input-size", type=int, default=256)
+    ap.add_argument("--backend", default="onnxruntime", choices=["torch", "onnxruntime"])
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--seed", type=int, default=0, help="第一次随机划分的种子，--splits>1 时依次 +1")
+    ap.add_argument("--splits", type=int, default=1, help="重复几次随机划分（>1 时报告均值与逐次结果，更能说明稳定性）")
+    ap.add_argument("--out", default="reports")
+    args = ap.parse_args()
+
+    base = Path(args.root) / args.name
+    good = collect(base / "good")
+    bad = collect(base / "defect")
+    if len(good) < 4:
+        raise SystemExit(f"良品照片太少（{len(good)} 张），至少 4 张，建议 10 张以上")
+    if not bad:
+        raise SystemExit("缺陷目录为空，至少 1 张缺陷照片")
+
+    global base_root
+    base_root = base
+
+    extractor, spec = build_extractor(args.backend, args.threads)
+    runs = [_evaluate(good, bad, args, extractor, spec, args.seed + k) for k in range(max(1, args.splits))]
+
+    total_good = sum(r["n_calib"] for r in runs)
+    total_defect = len(bad) * len(runs)
+    fp_hits = sum(r["good_hits"] for r in runs)
+    tp_hits = sum(r["defect_hits"] for r in runs)
+    all_good_scores = [v for r in runs for v in r["good_scores"]]
+    all_bad_scores = [v for r in runs for v in r["defect_scores"]]
+    thresholds = [r["threshold"] for r in runs]
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -116,44 +142,68 @@ def main() -> int:
         "root": str(base),
         "n_good": len(good),
         "n_defect": len(bad),
-        "n_fit": len(fit_paths),
-        "n_calib": len(cal_paths),
-        "threshold_independent": independent,
-        "threshold": thr,
-        "quantile": args.quantile,
-        "false_positive_rate": fp,
-        "recall": tp,
+        "splits": len(runs),
+        "backend": args.backend,
         "coreset_ratio": args.coreset_ratio,
         "patch_size": args.size,
-        "backend": args.backend,
-        "good_scores": cal_scores,
-        "defect_scores": bad_scores,
-        "good_files": [str(p.relative_to(base)) for p in cal_paths],
-        "defect_files": [str(p.relative_to(base)) for p in bad],
-        "bank_patches": int(len(det.bank.cores)),
+        "runs": runs,
+        "aggregate": {
+            "recall": tp_hits / max(1, total_defect),
+            "defect_hits": tp_hits,
+            "defect_total": total_defect,
+            "false_positive_rate": fp_hits / max(1, total_good),
+            "good_hits": fp_hits,
+            "good_total": total_good,
+            "threshold_mean": float(np.mean(thresholds)),
+            "good_score_min": min(all_good_scores),
+            "good_score_median": float(np.median(all_good_scores)),
+            "good_score_max": max(all_good_scores),
+            "defect_score_min": min(all_bad_scores),
+            "defect_score_median": float(np.median(all_bad_scores)),
+            "defect_score_max": max(all_bad_scores),
+        },
     }
+    payload["aggregate"]["separation"] = payload["aggregate"]["defect_score_min"] / payload["aggregate"]["good_score_max"]
     (out / f"self_{args.name}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    a = payload["aggregate"]
+    small = any(r["n_calib"] is not None and "<20" in r["calib_method"] for r in runs) or any(
+        "<20" in r["calib_method"] for r in runs
+    )
     lines = [
         f"# 自采照片评测：{args.name}",
         "",
-        f"- 良品 {len(good)} 张（拟合 {len(fit_paths)} / 标定 {len(cal_paths)}），缺陷 {len(bad)} 张",
-        f"- 后端 {args.backend}，patch {args.size}x{args.size}，coreset {args.coreset_ratio} → 记忆库 {payload['bank_patches']} patches",
-        f"- 阈值 {thr:.4f}（{calib_method}）",
+        f"- 良品 {len(good)} 张、缺陷 {len(bad)} 张（手机拍摄，非公开数据集）",
+        f"- 后端 {args.backend}，patch {args.size}x{args.size}，coreset {args.coreset_ratio} → 记忆库 {runs[0]['bank_patches']} patches",
+        f"- 随机划分 {len(runs)} 次（每次良品 {runs[0]['n_fit']} 张拟合 / {runs[0]['n_calib']} 张标定，阈值取平均 {a['threshold_mean']:.4f}）",
         "",
         "| 指标 | 数值 | 说明 |",
         "| --- | --- | --- |",
-        f"| 良品误报率 | {fp:.1%}（{sum(1 for s in cal_scores if s >= thr)}/{len(cal_scores)}） | "
-        + (("标定集与拟合集独立" if independent else "**同一批照片，不独立，仅作参考**")
-           + ("；阈值即标定集最大值，误报率是构造性的 0，不算独立测量" if len(cal_paths) < 20 else ""))
+        f"| 缺陷检出率 | **{a['recall']:.1%}**（{a['defect_hits']}/{a['defect_total']}） | {len(runs)} 次划分合计 |",
+        f"| 良品误报率 | {a['false_positive_rate']:.1%}（{a['good_hits']}/{a['good_total']}） | "
+        + ("阈值由标定集决定，样本 <20 张时用最大值，故这里是构造性的 0，不算独立测量" if small else "标定集与拟合集独立")
         + " |",
-        f"| 缺陷检出率 | {tp:.1%}（{sum(1 for s in bad_scores if s >= thr)}/{len(bad_scores)}） | 缺陷照片按阈值判定 |",
-        f"| 良品分数 | min {min(cal_scores):.4f} / 中位 {float(np.median(cal_scores)):.4f} / max {max(cal_scores):.4f} | 分布越窄越好 |",
-        f"| 缺陷分数 | min {min(bad_scores):.4f} / 中位 {float(np.median(bad_scores)):.4f} / max {max(bad_scores):.4f} | 与阈值比 |",
+        f"| 良品分数 | min {a['good_score_min']:.4f} / 中位 {a['good_score_median']:.4f} / max {a['good_score_max']:.4f} | 分布越窄越好 |",
+        f"| 缺陷分数 | min {a['defect_score_min']:.4f} / 中位 {a['defect_score_median']:.4f} / max {a['defect_score_max']:.4f} | 与阈值比 |",
+        f"| 分离度 | {a['separation']:.2f}x | 缺陷最低分 / 良品最高分，>1.2 才算分得开 |",
         "",
-        "逐张明细见同名 json。",
+    ]
+    if len(runs) > 1:
+        lines += [
+            "逐次结果：",
+            "",
+            "| 划分 | 种子 | 阈值 | 缺陷检出 | 良品误报 |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for k, r in enumerate(runs):
+            lines.append(
+                f"| {k + 1} | {r['seed']} | {r['threshold']:.4f} | {r['defect_hits']}/{len(bad)} | {r['good_hits']}/{r['n_calib']} |"
+            )
+        lines.append("")
+    lines += [
+        "逐张分数见同名 json。",
         "",
-        "> 说明：这是自采数据（手机拍摄），与 MVTec 公开集不可比；只用来说明「换一批自己拍的图，阈值能重新标定、缺陷仍能被分开」。",
+        "> 说明：自采数据（手机拍摄、同一桌面同一光源），与 MVTec 公开集指标不可比；只说明「换一批自己拍的图，阈值能重新标定、缺陷仍能被分开」。",
         "",
     ]
     (out / f"self_{args.name}.md").write_text("\n".join(lines), encoding="utf-8")

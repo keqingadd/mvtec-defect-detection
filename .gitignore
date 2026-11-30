@@ -1,7 +1,8 @@
 __pycache__/
 *.pyc
 .venv/
-data/
+data/*
+!data/self/
 models/
 reports/*.json
 reports/*.html
