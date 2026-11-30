@@ -8,3 +8,5 @@ reports/*.html
 reports/*.png
 _upload.png
 .tmp/
+
+reports/_probe/

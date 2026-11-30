@@ -56,6 +56,20 @@ PatchCore 的成本几乎全在记忆库大小。扫了 `coreset_ratio` 0.01→0
 
 细节与完整 18 行数据：`docs/参数曲线-记忆库.md`；复现 `python scripts/sweep_coreset.py --cats bottle,screw,carpet`。
 
+### 1.2 换成自己拍的照片还准吗？（自采数据 + 重标定阈值）
+
+公开集的 AUC 不能证明"换一台手机、换一个物体还能用"。为此加了一条自采数据链路：自己拍 12 张良品 + 8 张人为缺陷，放进 `data/self/<name>/{good,defect}/`，跑
+
+```bash
+python scripts/self_collect.py --root data/self --name mug
+```
+
+脚本会用良品重拟合记忆库、在标定集上重新定阈值，输出 `reports/self_mug.md`（检出率 / 误报率 / 分数分布 / 记忆库 patch 数）。
+
+- 样本少于 20 张时分位数不稳定，脚本自动改用"标定集最大值"并在报告里标注**误报率是构造性的 0、不算独立测量**，不拿它冒充性能。
+- 拍摄与标注要求见 [docs/自采数据指南.md](docs/自采数据指南.md)（同光源、同背景、同距离；缺陷占画面 5%~15%）。
+- 状态：链路已用 bottle 测试图跑通（脚本可执行、报告可生成），**真实自采 20 张的指标待补**——拍完把图放进 `data/self/` 再跑上面那条命令即可。
+
 ## 2. ONNX 推理对比（同一台 CPU）
 
 ResNet18 骨干前向，输入 1x3x256x256：
