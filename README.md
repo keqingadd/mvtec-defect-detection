@@ -148,7 +148,7 @@ streamlit run app/streamlit_app.py                # 界面：选类别 -> 挑图
 只验链路、不下数据也能跑（CI 里就是这么做的）：
 
 ```bash
-python -m pytest tests -q          # 15 条单测，纯 numpy，不需要 torch
+python -m pytest tests -q          # 18 条：15 条纯 numpy + 3 条量化链路（需 onnx/onnxruntime）
 python scripts/smoke_synthetic.py  # 合成数据端到端冒烟：AUROC = 1.0000
 ```
 
