@@ -38,10 +38,38 @@ DEFAULT_CATS = "bottle,hazelnut,screw"
 
 def _workdir() -> Path:
     """量化在 ASCII 临时目录里做再挪回：onnx 的 shape_inference_path 写不进去非 ASCII 路径
-    （本机仓库路径含“求职资料”，会静默失败并报 FileNotFoundError: backbone-inferred.onnx）。"""
+    （本机仓库路径含"求职资料"，会静默失败并报 FileNotFoundError: fp32-inferred.onnx）。
+
+    优先用系统 TEMP；若它本身含非 ASCII 字符（本机 TEMP 被指到 D:\\求职资料\\_tmp），
+    退到 C:\\Windows\\Temp 或用户 AppData 下的 Temp，都没有就明确报错，不做静默降级。
+    """
+    import os
     import tempfile
 
-    return Path(tempfile.mkdtemp(prefix="dsh_quant_", dir=str(Path(tempfile.gettempdir()))))
+    candidates = [
+        Path(tempfile.gettempdir()),
+        Path("C:/Windows/Temp"),
+        Path(os.environ.get("LOCALAPPDATA", "C:/")) / "Temp",
+    ]
+    for base in candidates:
+        if not base.exists():
+            continue
+        if any(ord(c) > 127 for c in str(base)):
+            continue
+        try:
+            tmp = Path(tempfile.mkdtemp(prefix="dsh_quant_", dir=str(base)))
+        except OSError:
+            continue
+        # onnxruntime 内部还会自己 tempfile.mkdtemp("ort.quant.*")，而它读的是 TMP/TEMP，
+        # 所以这里把三个变量一起指到 ASCII 目录，否则中间文件仍然落在非 ASCII 路径下写不进去。
+        for var in ("TMP", "TEMP", "TMPDIR"):
+            os.environ[var] = str(base)
+        tempfile.tempdir = str(base)
+        return tmp
+    raise RuntimeError(
+        "找不到可写的 ASCII 临时目录（onnx 量化无法在非 ASCII 路径下工作）："
+        f"试过 {[str(p) for p in candidates]}"
+    )
 
 
 def quantize_dynamic(src: Path, dst: Path) -> Path:
