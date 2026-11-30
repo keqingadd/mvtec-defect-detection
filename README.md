@@ -39,6 +39,23 @@
 >
 > 这些正是最值得调的（提高 patch 网格 / 加 layer1 特征 / 多尺度 / 每类单独调 coreset 比例）。
 
+### 1.1 记忆库多大才够？——coreset 比例扫描
+
+PatchCore 的成本几乎全在记忆库大小。扫了 `coreset_ratio` 0.01→0.4（bottle / carpet / screw 三类代表刚体、纹理、小目标）：
+
+| 类别 | 200 patch | 1000 patch（默认） | 2000 patch |
+| --- | --- | --- | --- |
+| bottle image / pixel AUROC | 1.0000 / 0.9680 | 1.0000 / 0.9758 | 1.0000 / 0.9768 |
+| carpet image / pixel AUROC | 0.9835 / 0.9477 | 0.9819 / 0.9616 | 0.9831 / 0.9657 |
+| screw image / pixel AUROC | 0.6520 / 0.6603 | 0.7729 / 0.8340 | **0.8330 / 0.8717** |
+| 单图耗时（screw） | 2.62 ms | 3.87 ms | 5.43 ms |
+
+- 强类 200 个 patch 就饱和（像素级只差 0.009），把比例从 0.05 降到 0.01 能省一半推理时间；
+- 难类还在吃数据：screw 从 200 → 2000，image AUROC +0.181、pixel +0.211；
+- `ratio ≥ 0.1` 后曲线完全水平，因为 `MemoryBank.build` 有 `max_cores=2000` 硬上限（代码里写明），不是模型饱和。
+
+细节与完整 18 行数据：`docs/参数曲线-记忆库.md`；复现 `python scripts/sweep_coreset.py --cats bottle,screw,carpet`。
+
 ## 2. ONNX 推理对比（同一台 CPU）
 
 ResNet18 骨干前向，输入 1x3x256x256：

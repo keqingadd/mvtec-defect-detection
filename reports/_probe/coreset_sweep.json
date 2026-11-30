@@ -1,0 +1,12 @@
+[
+  {
+    "category": "bottle",
+    "ratio": 0.05,
+    "cores": 1000,
+    "fit_seconds": 0.9,
+    "image_auroc": 1.0,
+    "best_f1": 1.0,
+    "infer_ms_per_image": 4.63,
+    "pixel_auroc": 0.9758
+  }
+]
